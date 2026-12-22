@@ -21,10 +21,17 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.QuartPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.TagKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -427,7 +434,7 @@ public class OreSim extends Module {
                                         if (!bitSet.get(an)) {
                                             bitSet.set(an);
                                             mutable.set(ah, aj, al);
-                                            if (aj >= minY && aj < maxY && (airCheck.get() == AirCheck.OFF || world.getBlockState(mutable).canOcclude())) {
+                                            if (aj >= minY && aj < maxY && canHoldOre(world.getBlockState(mutable))) {
                                                 if (shouldPlace(world, mutable, discardOnAir, random)) {
                                                     poses.add(new Vec3(ah, aj, al));
                                                 }
@@ -443,6 +450,32 @@ public class OreSim extends Module {
         }
 
         return poses;
+    }
+
+    private static final TagKey<Block> HEIGHT_SPECIFIC_ORE_REPLACEABLES = TagKey.create(
+            Registries.BLOCK, Identifier.withDefaultNamespace("height_specific_ore_replaceables"));
+
+    /**
+     * World generation only tests a vein block (and only advances the random) when the existing block
+     * is replaceable. The client sees the finished chunk, so blocks that already became ore count too.
+     */
+    private boolean canHoldOre(BlockState state) {
+        if (state.isAir()) return airCheck.get() == AirCheck.OFF;
+
+        return state.is(BlockTags.STONE_ORE_REPLACEABLES)
+                || state.is(BlockTags.DEEPSLATE_ORE_REPLACEABLES)
+                || state.is(HEIGHT_SPECIFIC_ORE_REPLACEABLES)
+                || state.is(BlockTags.BASE_STONE_NETHER)
+                || state.is(BlockTags.COAL_ORES)
+                || state.is(BlockTags.IRON_ORES)
+                || state.is(BlockTags.GOLD_ORES)
+                || state.is(BlockTags.REDSTONE_ORES)
+                || state.is(BlockTags.DIAMOND_ORES)
+                || state.is(BlockTags.LAPIS_ORES)
+                || state.is(BlockTags.COPPER_ORES)
+                || state.is(BlockTags.EMERALD_ORES)
+                || state.is(Blocks.NETHER_QUARTZ_ORE)
+                || state.is(Blocks.ANCIENT_DEBRIS);
     }
 
     private boolean shouldPlace(ClientLevel world, BlockPos orePos, float discardOnAir, WorldgenRandom random) {
@@ -469,7 +502,7 @@ public class OreSim extends Module {
             int x = this.randomCoord(random, size) + blockPos.getX();
             int y = this.randomCoord(random, size) + blockPos.getY();
             int z = this.randomCoord(random, size) + blockPos.getZ();
-            if (airCheck.get() == AirCheck.OFF || world.getBlockState(new BlockPos(x, y, z)).canOcclude()) {
+            if (canHoldOre(world.getBlockState(new BlockPos(x, y, z)))) {
                 if (shouldPlace(world, new BlockPos(x, y, z), 1F, random)) {
                     poses.add(new Vec3(x, y, z));
                 }
