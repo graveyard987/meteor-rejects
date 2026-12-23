@@ -62,11 +62,12 @@ public class TreeBot extends Module {
     private enum State { Find, Chop, Collect, Replant }
 
     /**
-     * Clear the two logs above the bottom one, stand on it, chop upwards, then take the bottom log last.
+     * Short trees: Enter clears the bottom two logs and steps into the gap, then Top chops straight up.
+     * Taller trees: Clear the two logs above the bottom one, Mount it, chop upwards, then take it last.
      * Tall 2x2 trees go Climb, Middle, Descend instead of Top, Base: up a spiral of steps left in the
      * trunk, to the spot where all four columns meet, then back down one block at a time.
      */
-    private enum Step { Approach, Clear, Mount, Top, Base, Climb, Middle, Descend, Sweep }
+    private enum Step { Approach, Enter, Clear, Mount, Top, Base, Climb, Middle, Descend, Sweep }
 
     /** Where a sapling belongs, and the tree that stood there. */
     private record Spot(BlockPos pos, BlockPos tree, String sapling) {}
@@ -130,7 +131,7 @@ public class TreeBot extends Module {
 
     private final Setting<Boolean> rotate = sgGeneral.add(new BoolSetting.Builder()
             .name("rotate")
-            .description("Look at each block and hold the attack button, like a player. Only breaks what the crosshair can hit, and clears leaves in the way.")
+            .description("Look at each block and hold the attack button, like a player. Only breaks what the crosshair can hit, and only clears leaves that block the trunk.")
             .defaultValue(true)
             .build()
     );
@@ -418,9 +419,13 @@ public class TreeBot extends Module {
             case Approach -> {
                 if (walkTo(treeBase, () -> Nav.closeTo(treeBase))) return;
                 if (!inReach(treeBase)) skipTree("Could not walk to the trunk");
-                // Short trees can be chopped from the ground.
-                else if (treeLogs.stream().allMatch(this::inReach)) nextStep(Step.Top);
-                else nextStep(Step.Clear);
+                else nextStep(needsHeight() ? Step.Clear : Step.Enter);
+            }
+            case Enter -> {
+                if (startBreaking(List.of(treeBase.above(), treeBase))) return;
+                if (treeLogs.isEmpty() || standingOn(treeBase.below())) nextStep(Step.Top);
+                // If the bot cannot get in there, Top still takes whatever it can see from here.
+                else if (!walkTo(treeBase, () -> Nav.near(treeBase, 0)) && mc.player.onGround()) nextStep(Step.Top);
             }
             case Clear -> {
                 if (!startBreaking(List.of(treeBase.above(), treeBase.above(2)))) nextStep(Step.Mount);
@@ -466,6 +471,13 @@ public class TreeBot extends Module {
                 if (!startBreaking(treeLogs) && ++settleTicks >= SETTLE_TICKS) finishTree();
             }
         }
+    }
+
+    /** Whether standing on the bottom log, or climbing a 2x2 trunk, gets to logs that the ground does not. */
+    private boolean needsHeight() {
+        Vec3 ground = Vec3.atBottomCenterOf(treeBase).add(0, mc.player.getEyeHeight(), 0);
+        Vec3 onLog = ground.add(0, 1, 0);
+        return treeLogs.stream().anyMatch(p -> !inReach(ground, p) && (!trunk.isEmpty() || inReach(onLog, p)));
     }
 
     /** Leaves one log per level as a step, each in the next column round, and clears the space above it. */
@@ -552,7 +564,7 @@ public class TreeBot extends Module {
         chopped++;
         tripTrees++;
         for (BlockPos base : bases) toPlant.add(new Spot(base, treeBase, saplingName));
-        if (!treeLogs.isEmpty()) info("Left %d logs that were out of reach.", treeLogs.size());
+        if (!treeLogs.isEmpty()) info("Left %d logs that were out of reach or behind leaves.", treeLogs.size());
         skippedTrees.addAll(treeLogs);
         nextTreeOrCollect();
     }
@@ -649,7 +661,10 @@ public class TreeBot extends Module {
 
             BlockPos pos = hit.getBlockPos().immutable();
             if (givenUp.contains(pos) || !inReach(pos) || visiblePoint(pos) == null) continue;
-            if (treeLogs.contains(pos) && !bases.contains(pos) || isInTheWay(mc.level.getBlockState(pos))) return pos;
+            BlockState blocking = mc.level.getBlockState(pos);
+            // Leaves only matter around the trunk's foot. Further up, the way is clear straight above the player.
+            if (isNaturalLeaves(blocking) && rotate.get() && step != Step.Enter && step != Step.Clear) continue;
+            if (treeLogs.contains(pos) && !bases.contains(pos) || isInTheWay(blocking)) return pos;
         }
         return null;
     }
@@ -825,7 +840,10 @@ public class TreeBot extends Module {
 
     /** Measured to the nearest point of the block, the same way the game does it. */
     private boolean inReach(BlockPos pos) {
-        Vec3 eyes = mc.player.getEyePosition();
+        return inReach(mc.player.getEyePosition(), pos);
+    }
+
+    private boolean inReach(Vec3 eyes, BlockPos pos) {
         double x = Math.clamp(eyes.x, pos.getX(), pos.getX() + 1.0) - eyes.x;
         double y = Math.clamp(eyes.y, pos.getY(), pos.getY() + 1.0) - eyes.y;
         double z = Math.clamp(eyes.z, pos.getZ(), pos.getZ() + 1.0) - eyes.z;
