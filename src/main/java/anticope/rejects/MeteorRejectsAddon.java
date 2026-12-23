@@ -48,6 +48,7 @@ public class MeteorRejectsAddon extends MeteorAddon {
         modules.add(new AutoSoup());
         modules.add(new AutoTNT());
         modules.add(new AutoWither());
+        modules.add(new BaritoneUnstuck());
         modules.add(new BoatGlitch());
         modules.add(new BlockIn());
         modules.add(new BoatPhase());
