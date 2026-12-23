@@ -41,6 +41,7 @@ public class MeteorRejectsAddon extends MeteorAddon {
         modules.add(new AutoExtinguish());
         modules.add(new AutoFarm());
         modules.add(new AutoGrind());
+        modules.add(new AutoLibrarian());
         modules.add(new AutoLogin());
         modules.add(new AutoPot());
         modules.add(new AutoSoup());

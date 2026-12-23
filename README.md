@@ -44,6 +44,7 @@
 - AutoExtinguish
 - AutoFarm
 - AutoGrind
+- AutoLibrarian (Ported from [Wurst](https://github.com/Wurst-Imperium/Wurst7/tree))
 - AutoLogin
 - AutoPot (Taken from an [unmerged PR](https://github.com/MeteorDevelopment/meteor-client/pull/274))
 - AutoSoup (Ported from [Wurst](https://github.com/Wurst-Imperium/Wurst7/tree))
