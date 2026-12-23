@@ -7,9 +7,12 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
 import baritone.api.pathing.goals.GoalXZ;
+import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.gui.WidgetScreen;
 import meteordevelopment.meteorclient.pathing.BaritoneUtils;
+import meteordevelopment.meteorclient.pathing.PathManagers;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.settings.BlockListSetting;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -24,6 +27,8 @@ import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -200,6 +205,25 @@ public class TreeBot extends Module {
         }
     }
 
+    /**
+     * Meteor's Baritone settings tab and Baritone's #set command write every setting to disk. Put the
+     * player's own values back before such a screen opens, so the temporary ones are never saved.
+     */
+    @EventHandler
+    private void onOpenScreen(OpenScreenEvent event) {
+        if (!canSaveSettings(event.screen) || !Nav.isRestricted()) return;
+
+        Nav.stop();
+        pathTarget = null;
+        Nav.allowDigging(true);
+        // The settings tab has already read the temporary values, so make it read them again.
+        PathManagers.get().getSettings().get().onActivated();
+    }
+
+    private static boolean canSaveSettings(Screen screen) {
+        return screen instanceof WidgetScreen || screen instanceof ChatScreen;
+    }
+
     // Finding trees
 
     private void startSearch() {
@@ -225,7 +249,6 @@ public class TreeBot extends Module {
         if (findTree()) {
             if (exploring) Nav.stop();
             exploring = false;
-            Nav.allowDigging(false);
             step = Step.Approach;
             state = State.Chop;
             return;
@@ -518,7 +541,11 @@ public class TreeBot extends Module {
 
     /** Starts or continues walking. Returns false once Baritone gives up or takes too long. */
     private boolean walkTo(BlockPos target, Runnable start) {
+        // Wait, since walking needs the temporary settings. See onOpenScreen.
+        if (canSaveSettings(mc.gui.screen())) return true;
+
         if (!target.equals(pathTarget)) {
+            Nav.allowDigging(false);
             pathTarget = target;
             pathTicks = 0;
             start.run();
@@ -613,6 +640,10 @@ public class TreeBot extends Module {
                 settings.allowBreakAnyway.value = oldBreakAnyway;
                 restricted = false;
             }
+        }
+
+        static boolean isRestricted() {
+            return restricted;
         }
 
         static void near(BlockPos pos, int range) {
