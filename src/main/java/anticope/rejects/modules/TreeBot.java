@@ -136,6 +136,16 @@ public class TreeBot extends Module {
             .build()
     );
 
+    private final Setting<Integer> turnSpeed = sgGeneral.add(new IntSetting.Builder()
+            .name("turn-speed")
+            .description("How quickly the camera glides to the next block. Higher is faster.")
+            .defaultValue(12)
+            .min(1)
+            .sliderRange(1, 30)
+            .visible(rotate::get)
+            .build()
+    );
+
     private final Setting<Boolean> throughLeaves = sgGeneral.add(new BoolSetting.Builder()
             .name("through-leaves")
             .description("Chop logs through leaves. Turn off to clear the leaves in the way first.")
@@ -199,6 +209,8 @@ public class TreeBot extends Module {
     /** The four bottom logs of a 2x2 trunk in walking order, or empty. */
     private List<BlockPos> trunk = List.of();
     private BlockPos stair;
+    /** Where the camera should turn to, or null to leave it alone. */
+    private Vec3 lookTarget;
     private String saplingName;
     private Spot planting;
     private BlockPos plantingTree;
@@ -242,6 +254,7 @@ public class TreeBot extends Module {
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
 
+        lookTarget = null;
         switch (state) {
             case Find -> find();
             case Chop -> chop();
@@ -531,9 +544,8 @@ public class TreeBot extends Module {
 
     /** Baritone only walks to whole blocks. Sneaking keeps this slow, and stops the player walking off the step. */
     private void walkToMiddle() {
-        float yaw = (float) Rotations.getYaw(middle());
-        mc.player.setYRot(yaw);
-        Rotations.rotate(yaw, mc.player.getXRot());
+        lookTarget = middle().add(0, mc.player.getEyeHeight(), 0);
+        if (Math.abs(Rotations.getYaw(lookTarget) - mc.player.getYRot()) > 10) return;
         hold(mc.options.keyShift, true);
         hold(mc.options.keyUp, true);
         holdingKeys = true;
@@ -617,8 +629,7 @@ public class TreeBot extends Module {
                 breaking = null;
                 return false;
             }
-            mc.player.setYRot((float) Rotations.getYaw(aim));
-            mc.player.setXRot((float) Rotations.getPitch(aim));
+            lookTarget = aim;
             // Only once the crosshair is on it, so nothing else gets broken.
             if (mc.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(target)) {
                 hold(mc.options.keyAttack, true);
@@ -636,6 +647,8 @@ public class TreeBot extends Module {
         if (breaking == null) return false;
 
         settleTicks = 0;
+        // Start turning right away, so the camera does not pause between blocks.
+        if (rotate.get() && mc.gui.screen() == null) lookTarget = visiblePoint(breaking);
         if (breakTries.getOrDefault(breaking, 0) >= MAX_BREAK_TRIES) {
             warning("The server keeps putting back the block at %s, leaving it.", breaking.toShortString());
             giveUp(breaking);
@@ -876,8 +889,25 @@ public class TreeBot extends Module {
 
     @EventHandler
     private void onRender(Render3DEvent event) {
+        turnCamera(Math.min(event.frameTime, 0.1));
         if (!render.get()) return;
         for (BlockPos pos : treeLogs) event.renderer.box(pos, sideColor, lineColor, ShapeMode.Both, 0);
+    }
+
+    /** Glides towards the target every frame, quickly at first and slowing down as it gets there. */
+    private void turnCamera(double seconds) {
+        if (lookTarget == null || mc.player == null) return;
+
+        double part = 1 - Math.exp(-turnSpeed.get() * seconds);
+        double yaw = Rotations.getYaw(lookTarget) - mc.player.getYRot();
+        double pitch = Rotations.getPitch(lookTarget) - mc.player.getXRot();
+
+        // The direction means nothing when looking straight up or down, so do not spin around.
+        double x = lookTarget.x - mc.player.getX(), z = lookTarget.z - mc.player.getZ();
+        if (x * x + z * z < 0.15 * 0.15) yaw = 0;
+
+        // The same call as moving the mouse, which turns 0.15 degrees per unit.
+        mc.player.turn(yaw * part / 0.15, pitch * part / 0.15);
     }
 
     /** Keeps Baritone classes out of the module itself, so it still loads when Baritone is missing. */
