@@ -123,6 +123,14 @@ public class AutoFarm extends Module {
             .build()
     );
 
+    private final Setting<Boolean> plantSugarCane = sgPlant.add(new BoolSetting.Builder()
+            .name("plant-sugar-cane")
+            .description("Plant sugar cane from your hotbar on every valid block next to water, even with only-replant on. Those blocks are not tilled.")
+            .defaultValue(false)
+            .visible(plant::get)
+            .build()
+    );
+
     private final Setting<Boolean> bonemeal = sgBonemeal.add(new BoolSetting.Builder()
             .name("bonemeal")
             .description("Bonemeal crops.")
@@ -196,6 +204,7 @@ public class AutoFarm extends Module {
 
     private boolean till(BlockPos pos, Block block) {
         if (!till.get()) return false;
+        if (plant.get() && plantSugarCane.get() && canPlantSugarCane(pos, block)) return false;
         boolean moist = !this.moist.get() || isWaterNearby(mc.level, pos);
         boolean tillable = block == Blocks.GRASS_BLOCK ||
                 block == Blocks.DIRT_PATH ||
@@ -213,6 +222,7 @@ public class AutoFarm extends Module {
         if (!harvest.get()) return false;
         if (!harvestBlocks.get().contains(block)) return false;
         if (!isMature(state, block)) return false;
+        if (block == Blocks.SUGAR_CANE && !isSecondSugarCane(pos)) return false;
         if (block instanceof SweetBerryBushBlock)
             mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, new BlockHitResult(Utils.vec3(pos), Direction.UP, pos, false));
         else {
@@ -224,6 +234,10 @@ public class AutoFarm extends Module {
     private boolean plant(BlockPos pos, Block block) {
         if (!plant.get()) return false;
         if (!mc.level.isEmptyBlock(pos.above())) return false;
+        if (plantSugarCane.get() && canPlantSugarCane(pos, block)) {
+            FindItemResult sugarCane = InvUtils.findInHotbar(Items.SUGAR_CANE);
+            if (sugarCane.found()) return BlockUtils.place(pos.above(), sugarCane, rotate.get(), -100, false);
+        }
         FindItemResult findItemResult = null;
         if (onlyReplant.get()) {
             for (BlockPos replantPos : replantMap.keySet()) {
@@ -258,6 +272,17 @@ public class AutoFarm extends Module {
 
         FindItemResult bonemeal = InvUtils.findInHotbar(Items.BONE_MEAL);
         return WorldUtils.interact(pos, bonemeal, rotate.get());
+    }
+
+    /** The bottom one stays to grow back, and everything above the second one falls with it. */
+    private boolean isSecondSugarCane(BlockPos pos) {
+        return mc.level.getBlockState(pos.below()).is(Blocks.SUGAR_CANE) && !mc.level.getBlockState(pos.below(2)).is(Blocks.SUGAR_CANE);
+    }
+
+    private boolean canPlantSugarCane(BlockPos ground, Block block) {
+        // Sugar cane can also stand on sugar cane, but that would only make the plants taller.
+        return block != Blocks.SUGAR_CANE && mc.level.isEmptyBlock(ground.above())
+                && Blocks.SUGAR_CANE.defaultBlockState().canSurvive(mc.level, ground.above());
     }
 
     private boolean isWaterNearby(LevelReader world, BlockPos pos) {
@@ -302,6 +327,7 @@ public class AutoFarm extends Module {
         return block instanceof CropBlock ||
                 block == Blocks.PUMPKIN ||
                 block == Blocks.MELON ||
+                block == Blocks.SUGAR_CANE ||
                 block == Blocks.NETHER_WART ||
                 block == Blocks.SWEET_BERRY_BUSH ||
                 block == Blocks.COCOA ||
