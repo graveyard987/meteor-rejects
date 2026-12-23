@@ -23,6 +23,7 @@ import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.world.BlockUtils;
@@ -37,6 +38,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.tags.TagKey;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
@@ -81,7 +83,8 @@ public class TreeBot extends Module {
     private static final int BREAK_TIMEOUT = 160;
     private static final int PATH_START_GRACE = 3;
     private static final int MAX_BREAK_TRIES = 4;
-    private static final int SETTLE_TICKS = 20;
+    private static final int MAX_SETTLE_TICKS = 20;
+    private static final int CAMERA_YIELD_TICKS = 20;
     private static final int NEXT_TREE_RANGE = 16;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -211,6 +214,10 @@ public class TreeBot extends Module {
     private BlockPos stair;
     /** Where the camera should turn to, or null to leave it alone. */
     private Vec3 lookTarget;
+    /** While walking, the camera is only borrowed: Baritone needs it to break leaves in its path. */
+    private boolean walkingLook, cameraMoved;
+    private float lastYaw, lastPitch;
+    private int cameraYield;
     private String saplingName;
     private Spot planting;
     private BlockPos plantingTree;
@@ -255,6 +262,8 @@ public class TreeBot extends Module {
         if (mc.player == null || mc.level == null) return;
 
         lookTarget = null;
+        walkingLook = false;
+        if (cameraYield > 0) cameraYield--;
         switch (state) {
             case Find -> find();
             case Chop -> chop();
@@ -430,7 +439,10 @@ public class TreeBot extends Module {
 
         switch (step) {
             case Approach -> {
-                if (walkTo(treeBase, () -> Nav.closeTo(treeBase))) return;
+                if (walkTo(treeBase, () -> Nav.closeTo(treeBase))) {
+                    lookAhead(Vec3.atCenterOf(treeBase.above()));
+                    return;
+                }
                 if (!inReach(treeBase)) skipTree("Could not walk to the trunk");
                 else nextStep(needsHeight() ? Step.Clear : Step.Enter);
             }
@@ -481,7 +493,7 @@ public class TreeBot extends Module {
             case Sweep -> {
                 if (!mc.player.onGround() && ++pathTicks < 40) return;
                 // Give the server a moment to put back anything it did not accept as broken.
-                if (!startBreaking(treeLogs) && ++settleTicks >= SETTLE_TICKS) finishTree();
+                if (!startBreaking(treeLogs) && ++settleTicks >= settleTime()) finishTree();
             }
         }
     }
@@ -563,6 +575,11 @@ public class TreeBot extends Module {
     private static void hold(KeyMapping key, boolean down) {
         if (key.isDown() != down) key.setDown(down);
         if (key.isDown() != down) key.setDown(true);
+    }
+
+    /** Long enough for the server's answer to arrive. */
+    private static int settleTime() {
+        return Math.clamp(PlayerUtils.getPing() / 50 + 4, 5, MAX_SETTLE_TICKS);
     }
 
     private void nextStep(Step next) {
@@ -734,12 +751,13 @@ public class TreeBot extends Module {
     // Collecting drops
 
     private void collectDrops() {
-        // Give the last drops a moment to land, and never spend more than 30 seconds per tree here.
+        // Never spend more than 30 seconds per tree here.
         collectTicks++;
-        if (collect.get() && collectTicks < 40) return;
 
         ItemEntity drop = collect.get() && collectTicks < 600 * tripTrees && !inventoryFull() ? nearestDrop() : null;
         if (drop == null) {
+            // Give the last drops a moment to land.
+            if (collect.get() && collectTicks < 40) return;
             Nav.stop();
             resetTargets();
             state = State.Replant;
@@ -747,6 +765,7 @@ public class TreeBot extends Module {
         }
 
         BlockPos pos = drop.blockPosition();
+        lookAhead(drop.position());
         if (!walkTo(pos, () -> Nav.near(pos, 0))) {
             skippedDrops.add(drop.getId());
             resetTargets();
@@ -808,6 +827,7 @@ public class TreeBot extends Module {
             return;
         }
 
+        lookAhead(Vec3.atCenterOf(base));
         if (!walkTo(base, () -> Nav.beside(base))) {
             toPlant.remove(spot);
             resetTargets();
@@ -894,10 +914,32 @@ public class TreeBot extends Module {
         for (BlockPos pos : treeLogs) event.renderer.box(pos, sideColor, lineColor, ShapeMode.Both, 0);
     }
 
+    /** Faces where the bot is walking to. Up close the camera stays as it is, to not stare at the ground. */
+    private void lookAhead(Vec3 target) {
+        double x = target.x - mc.player.getX(), z = target.z - mc.player.getZ();
+        if (!rotate.get() || x * x + z * z < 4 || mc.gui.screen() != null || !Nav.canLookFreely()) return;
+        lookTarget = target;
+        walkingLook = true;
+    }
+
     /** Glides towards the target every frame, quickly at first and slowing down as it gets there. */
     private void turnCamera(double seconds) {
-        if (lookTarget == null || mc.player == null) return;
+        if (lookTarget == null || mc.player == null) {
+            cameraMoved = false;
+            return;
+        }
 
+        // Baritone or the player turned the camera since the last frame, so leave it to them for a moment.
+        if (walkingLook && cameraMoved && (Math.abs(Mth.wrapDegrees(mc.player.getYRot() - lastYaw)) > 0.5
+                || Math.abs(mc.player.getXRot() - lastPitch) > 0.5)) cameraYield = CAMERA_YIELD_TICKS;
+        if (!walkingLook || cameraYield == 0) turnTowardsTarget(seconds);
+
+        lastYaw = mc.player.getYRot();
+        lastPitch = mc.player.getXRot();
+        cameraMoved = true;
+    }
+
+    private void turnTowardsTarget(double seconds) {
         double part = 1 - Math.exp(-turnSpeed.get() * seconds);
         double yaw = Rotations.getYaw(lookTarget) - mc.player.getYRot();
         double pitch = Rotations.getPitch(lookTarget) - mc.player.getXRot();
@@ -949,6 +991,11 @@ public class TreeBot extends Module {
                 settings.allowBreakAnyway.value = oldBreakAnyway;
                 restricted = false;
             }
+        }
+
+        /** Whether Baritone walks without needing the camera to face its way. */
+        static boolean canLookFreely() {
+            return BaritoneAPI.getSettings().freeLook.value;
         }
 
         static boolean isRestricted() {
