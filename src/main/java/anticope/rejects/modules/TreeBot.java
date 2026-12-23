@@ -27,9 +27,11 @@ import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
@@ -126,17 +128,18 @@ public class TreeBot extends Module {
             .build()
     );
 
-    private final Setting<Boolean> throughLeaves = sgGeneral.add(new BoolSetting.Builder()
-            .name("through-leaves")
-            .description("Chop logs through leaves. Turn off to clear the leaves in the way first.")
+    private final Setting<Boolean> rotate = sgGeneral.add(new BoolSetting.Builder()
+            .name("rotate")
+            .description("Look at each block and hold the attack button, like a player. Only breaks what the crosshair can hit, and clears leaves in the way.")
             .defaultValue(true)
             .build()
     );
 
-    private final Setting<Boolean> rotate = sgGeneral.add(new BoolSetting.Builder()
-            .name("rotate")
-            .description("Turn your camera to face the block being broken. The server sees you facing it either way.")
+    private final Setting<Boolean> throughLeaves = sgGeneral.add(new BoolSetting.Builder()
+            .name("through-leaves")
+            .description("Chop logs through leaves. Turn off to clear the leaves in the way first.")
             .defaultValue(true)
+            .visible(() -> !rotate.get())
             .build()
     );
 
@@ -408,6 +411,7 @@ public class TreeBot extends Module {
         for (BlockPos p : allLogs) {
             if (!givenUp.contains(p) && isLog(mc.level.getBlockState(p))) treeLogs.add(p);
         }
+        hold(mc.options.keyAttack, false);
         if (continueBreaking()) return;
 
         switch (step) {
@@ -518,16 +522,23 @@ public class TreeBot extends Module {
         float yaw = (float) Rotations.getYaw(middle());
         mc.player.setYRot(yaw);
         Rotations.rotate(yaw, mc.player.getXRot());
-        mc.options.keyShift.setDown(true);
-        mc.options.keyUp.setDown(true);
+        hold(mc.options.keyShift, true);
+        hold(mc.options.keyUp, true);
         holdingKeys = true;
     }
 
     private void releaseKeys() {
+        hold(mc.options.keyAttack, false);
         if (!holdingKeys) return;
-        mc.options.keyShift.setDown(false);
-        mc.options.keyUp.setDown(false);
+        hold(mc.options.keyShift, false);
+        hold(mc.options.keyUp, false);
         holdingKeys = false;
+    }
+
+    /** With "toggle" controls, pressing flips the key and releasing does nothing. */
+    private static void hold(KeyMapping key, boolean down) {
+        if (key.isDown() != down) key.setDown(down);
+        if (key.isDown() != down) key.setDown(true);
     }
 
     private void nextStep(Step next) {
@@ -572,10 +583,14 @@ public class TreeBot extends Module {
         if (breaking == null) return false;
 
         BlockState current = mc.level.getBlockState(breaking);
-        if (!isLog(current) && !isNaturalLeaves(current) || !inReach(breaking)) {
+        boolean broken = !isLog(current) && !isInTheWay(current);
+        if (broken || !inReach(breaking)) {
+            if (broken) breakTries.merge(breaking, 1, Integer::sum);
             breaking = null;
             return false;
         }
+        // The game ignores the attack button while a screen is open or the window is not focused.
+        if (rotate.get() && (mc.gui.screen() != null || !mc.mouseHandler.isMouseGrabbed())) return true;
         if (++breakTicks > BREAK_TIMEOUT) {
             giveUp(breaking);
             breaking = null;
@@ -585,8 +600,18 @@ public class TreeBot extends Module {
 
         BlockPos target = breaking;
         if (rotate.get()) {
-            mc.player.setYRot((float) Rotations.getYaw(target));
-            mc.player.setXRot((float) Rotations.getPitch(target));
+            Vec3 aim = visiblePoint(target);
+            if (aim == null) {
+                breaking = null;
+                return false;
+            }
+            mc.player.setYRot((float) Rotations.getYaw(aim));
+            mc.player.setXRot((float) Rotations.getPitch(aim));
+            // Only once the crosshair is on it, so nothing else gets broken.
+            if (mc.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(target)) {
+                hold(mc.options.keyAttack, true);
+            }
+            return true;
         }
         Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target), 50, () -> BlockUtils.breakBlock(target, true));
         return true;
@@ -599,7 +624,7 @@ public class TreeBot extends Module {
         if (breaking == null) return false;
 
         settleTicks = 0;
-        if (breakTries.merge(breaking, 1, Integer::sum) > MAX_BREAK_TRIES) {
+        if (breakTries.getOrDefault(breaking, 0) >= MAX_BREAK_TRIES) {
             warning("The server keeps putting back the block at %s, leaving it.", breaking.toShortString());
             giveUp(breaking);
             breaking = null;
@@ -613,21 +638,47 @@ public class TreeBot extends Module {
         treeLogs.remove(pos);
     }
 
-    /** The first log in reach, or the leaves directly in the way of it. */
+    /** The first log in reach, or whatever can be cleared out of the way of it. */
     private BlockPos nextBreakable(List<BlockPos> targets) {
-        Vec3 eyes = mc.player.getEyePosition();
         for (BlockPos log : targets) {
             if (!treeLogs.contains(log) || !inReach(log)) continue;
-            if (throughLeaves.get()) return log;
+            if (!rotate.get() && throughLeaves.get() || visiblePoint(log) != null) return log;
 
-            HitResult hit = mc.level.clip(new ClipContext(eyes, Vec3.atCenterOf(log), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+            BlockHitResult hit = lookAt(Vec3.atCenterOf(log));
             if (hit.getType() != HitResult.Type.BLOCK) continue;
 
-            BlockPos pos = ((BlockHitResult) hit).getBlockPos();
-            if (givenUp.contains(pos)) continue;
-            if (pos.equals(log) || treeLogs.contains(pos) && !bases.contains(pos) || isNaturalLeaves(mc.level.getBlockState(pos))) return pos.immutable();
+            BlockPos pos = hit.getBlockPos().immutable();
+            if (givenUp.contains(pos) || !inReach(pos) || visiblePoint(pos) == null) continue;
+            if (treeLogs.contains(pos) && !bases.contains(pos) || isInTheWay(mc.level.getBlockState(pos))) return pos;
         }
         return null;
+    }
+
+    /** What the crosshair would hit when looking at this point. */
+    private BlockHitResult lookAt(Vec3 point) {
+        return mc.level.clip(new ClipContext(mc.player.getEyePosition(), point, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, mc.player));
+    }
+
+    /** A point on the block that can be seen and reached from here: its center, or else near one of its sides. */
+    private Vec3 visiblePoint(BlockPos pos) {
+        Vec3 center = Vec3.atCenterOf(pos);
+        if (canHit(pos, center)) return center;
+        for (Direction side : Direction.values()) {
+            Vec3 point = center.add(side.getStepX() * 0.4, side.getStepY() * 0.4, side.getStepZ() * 0.4);
+            if (canHit(pos, point)) return point;
+        }
+        return null;
+    }
+
+    private boolean canHit(BlockPos pos, Vec3 point) {
+        BlockHitResult hit = lookAt(point);
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos)
+                && hit.getLocation().distanceToSqr(mc.player.getEyePosition()) <= reach.get() * reach.get();
+    }
+
+    /** Leaves, and plants such as tall grass or vines. */
+    private static boolean isInTheWay(BlockState state) {
+        return isNaturalLeaves(state) || !state.isAir() && state.canBeReplaced() && state.getFluidState().isEmpty();
     }
 
     private boolean equipAxe() {
