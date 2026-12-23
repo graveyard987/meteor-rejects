@@ -136,6 +136,7 @@
 
 ## HUD
 - Radar HUD
+- Selection Progress HUD
 
 ## Config
 - `Http Allowed` - Modify what HTTP requests can be made with Meteor's HTTP API

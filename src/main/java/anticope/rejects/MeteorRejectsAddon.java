@@ -2,6 +2,7 @@ package anticope.rejects;
 
 import anticope.rejects.commands.*;
 import anticope.rejects.gui.hud.RadarHud;
+import anticope.rejects.gui.hud.SelectionProgressHud;
 import anticope.rejects.gui.themes.rounded.MeteorRoundedGuiTheme;
 import anticope.rejects.modules.*;
 import meteordevelopment.meteorclient.addons.GithubRepo;
@@ -112,6 +113,7 @@ public class MeteorRejectsAddon extends MeteorAddon {
         // HUD
         Hud hud = Systems.get(Hud.class);
         hud.register(RadarHud.INFO);
+        hud.register(SelectionProgressHud.INFO);
 
         // Themes
         GuiThemes.add(new MeteorRoundedGuiTheme());
