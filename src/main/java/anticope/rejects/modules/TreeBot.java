@@ -49,16 +49,25 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
-/** Chops natural trees one at a time, picks up the drops and replants. Baritone does the walking. */
+/** Chops a few natural trees, then picks up the drops and replants them all. Baritone does the walking. */
 public class TreeBot extends Module {
     private enum State { Find, Chop, Collect, Replant }
 
-    /** Clear the two logs above the bottom one, stand on it, chop upwards, then take the bottom log last. */
-    private enum Step { Approach, Clear, Mount, Top, Base, Sweep }
+    /**
+     * Clear the two logs above the bottom one, stand on it, chop upwards, then take the bottom log last.
+     * Tall 2x2 trees go Climb, Middle, Descend instead of Top, Base: up a spiral of steps left in the
+     * trunk, to the spot where all four columns meet, then back down one block at a time.
+     */
+    private enum Step { Approach, Clear, Mount, Top, Base, Climb, Middle, Descend, Sweep }
+
+    /** Where a sapling belongs, and the tree that stood there. */
+    private record Spot(BlockPos pos, BlockPos tree, String sapling) {}
 
     private static final TagKey<Block> NATURAL_LOGS = blockTag("overworld_natural_logs");
     private static final TagKey<Block> SAPLING_GROUND = blockTag("supports_vegetation");
@@ -68,6 +77,9 @@ public class TreeBot extends Module {
     private static final int PATH_TIMEOUT = 300;
     private static final int BREAK_TIMEOUT = 160;
     private static final int PATH_START_GRACE = 3;
+    private static final int MAX_BREAK_TRIES = 4;
+    private static final int SETTLE_TICKS = 20;
+    private static final int NEXT_TREE_RANGE = 16;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
@@ -84,6 +96,15 @@ public class TreeBot extends Module {
             .defaultValue(32)
             .min(4)
             .sliderMax(64)
+            .build()
+    );
+
+    private final Setting<Integer> treesPerTrip = sgGeneral.add(new IntSetting.Builder()
+            .name("trees-per-trip")
+            .description("How many nearby trees to chop before collecting the drops and replanting.")
+            .defaultValue(4)
+            .min(1)
+            .sliderMax(10)
             .build()
     );
 
@@ -108,6 +129,13 @@ public class TreeBot extends Module {
     private final Setting<Boolean> throughLeaves = sgGeneral.add(new BoolSetting.Builder()
             .name("through-leaves")
             .description("Chop logs through leaves. Turn off to clear the leaves in the way first.")
+            .defaultValue(true)
+            .build()
+    );
+
+    private final Setting<Boolean> rotate = sgGeneral.add(new BoolSetting.Builder()
+            .name("rotate")
+            .description("Turn your camera to face the block being broken. The server sees you facing it either way.")
             .defaultValue(true)
             .build()
     );
@@ -150,19 +178,30 @@ public class TreeBot extends Module {
     private final Color sideColor = new Color(60, 200, 90, 35);
     private final Color lineColor = new Color(60, 200, 90, 220);
 
+    /** Every log the tree started with, and the ones still standing that are worth trying. */
+    private final List<BlockPos> allLogs = new ArrayList<>();
     private final List<BlockPos> treeLogs = new ArrayList<>();
+    private final Map<BlockPos, Integer> breakTries = new HashMap<>();
+    private final Set<BlockPos> givenUp = new HashSet<>();
     private final List<BlockPos> bases = new ArrayList<>();
+    /** Spots of every tree chopped on this trip. */
+    private final List<Spot> toPlant = new ArrayList<>();
     private final Set<BlockPos> skippedTrees = new HashSet<>();
     private final Set<Integer> skippedDrops = new HashSet<>();
 
     private State state = State.Find;
     private Step step = Step.Approach;
     private BlockPos treeBase;
+    /** The four bottom logs of a 2x2 trunk in walking order, or empty. */
+    private List<BlockPos> trunk = List.of();
+    private BlockPos stair;
     private String saplingName;
+    private Spot planting;
+    private BlockPos plantingTree;
     private BlockPos breaking;
     private BlockPos pathTarget;
-    private int breakTicks, pathTicks, collectTicks, scanTimer, chopped;
-    private boolean exploring;
+    private int breakTicks, pathTicks, settleTicks, collectTicks, scanTimer, tripTrees, chopped;
+    private boolean exploring, holdingKeys;
 
     public TreeBot() {
         super(MeteorRejectsAddon.CATEGORY, "tree-bot", "Chops natural trees, collects the drops and replants. Needs Baritone.");
@@ -186,6 +225,8 @@ public class TreeBot extends Module {
     public void onDeactivate() {
         treeLogs.clear();
         bases.clear();
+        toPlant.clear();
+        releaseKeys();
         if (BaritoneUtils.IS_AVAILABLE) {
             Nav.allowDigging(true);
             if (mc.player != null) Nav.stop();
@@ -231,6 +272,10 @@ public class TreeBot extends Module {
         state = State.Find;
         treeLogs.clear();
         bases.clear();
+        toPlant.clear();
+        tripTrees = 0;
+        planting = null;
+        plantingTree = null;
         treeBase = null;
         scanTimer = 0;
         resetTargets();
@@ -246,7 +291,7 @@ public class TreeBot extends Module {
             return;
         }
 
-        if (findTree()) {
+        if (findTree(searchRadius.get())) {
             if (exploring) Nav.stop();
             exploring = false;
             step = Step.Approach;
@@ -263,9 +308,8 @@ public class TreeBot extends Module {
         }
     }
 
-    private boolean findTree() {
+    private boolean findTree(int radius) {
         BlockPos center = mc.player.blockPosition();
-        int radius = searchRadius.get();
         List<BlockPos> candidates = new ArrayList<>();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
@@ -325,6 +369,11 @@ public class TreeBot extends Module {
         treeLogs.addAll(seen);
         treeLogs.sort(Comparator.comparingInt((BlockPos p) -> p.getY()).thenComparingDouble(p -> p.distSqr(start)));
 
+        allLogs.clear();
+        allLogs.addAll(treeLogs);
+        breakTries.clear();
+        givenUp.clear();
+
         bases.clear();
         for (BlockPos p : treeLogs) {
             if (Math.abs(p.getX() - start.getX()) <= 1 && Math.abs(p.getZ() - start.getZ()) <= 1
@@ -334,20 +383,39 @@ public class TreeBot extends Module {
         String wood = BuiltInRegistries.BLOCK.getKey(log).getPath().replace("_log", "");
         saplingName = wood.equals("mangrove") ? "mangrove_propagule" : wood + "_sapling";
         treeBase = start;
+        trunk = findTrunk(start);
         resetTargets();
         return true;
+    }
+
+    /** The four columns of a 2x2 trunk around this log, each next to the one before. */
+    private List<BlockPos> findTrunk(BlockPos start) {
+        for (int x = -1; x <= 0; x++) {
+            for (int z = -1; z <= 0; z++) {
+                BlockPos corner = start.offset(x, 0, z);
+                List<BlockPos> columns = List.of(corner, corner.east(), corner.east().south(), corner.south());
+                if (columns.stream().allMatch(p -> treeLogs.contains(p) && treeLogs.contains(p.above()))) return columns;
+            }
+        }
+        return List.of();
     }
 
     // Chopping
 
     private void chop() {
-        treeLogs.removeIf(p -> !isLog(mc.level.getBlockState(p)));
+        // Checked from the full list every tick, since the server can put back a log that looked broken.
+        treeLogs.clear();
+        for (BlockPos p : allLogs) {
+            if (!givenUp.contains(p) && isLog(mc.level.getBlockState(p))) treeLogs.add(p);
+        }
         if (continueBreaking()) return;
 
         switch (step) {
             case Approach -> {
                 if (walkTo(treeBase, () -> Nav.closeTo(treeBase))) return;
                 if (!inReach(treeBase)) skipTree("Could not walk to the trunk");
+                // Short trees can be chopped from the ground.
+                else if (treeLogs.stream().allMatch(this::inReach)) nextStep(Step.Top);
                 else nextStep(Step.Clear);
             }
             case Clear -> {
@@ -355,7 +423,11 @@ public class TreeBot extends Module {
             }
             case Mount -> {
                 boolean more = treeLogs.stream().anyMatch(p -> !bases.contains(p));
-                if (!more || standingOnBase()) nextStep(Step.Top);
+                if (!more) nextStep(Step.Top);
+                else if (standingOn(treeBase)) {
+                    stair = treeBase;
+                    nextStep(trunk.isEmpty() ? Step.Top : Step.Climb);
+                }
                 // If the bot cannot get up there, Top still takes whatever is in reach from here.
                 else if (!walkTo(treeBase.above(), () -> Nav.near(treeBase.above(), 0))) nextStep(Step.Top);
             }
@@ -370,14 +442,96 @@ public class TreeBot extends Module {
                 bottom.removeIf(p -> !treeLogs.contains(p));
                 if (!startBreaking(bottom)) nextStep(Step.Sweep);
             }
+            case Climb -> climb();
+            case Middle -> {
+                releaseKeys();
+                int feet = mc.player.blockPosition().getY();
+                if (startBreaking(topDown(feet))) return;
+                if (inMiddle() || ++pathTicks > 60) nextStep(Step.Descend);
+                else walkToMiddle();
+            }
+            case Descend -> {
+                // Land on the next step before breaking it.
+                if (!mc.player.onGround() && ++pathTicks < 40) return;
+                pathTicks = 0;
+                if (!startBreaking(topDown(Integer.MIN_VALUE))) nextStep(Step.Sweep);
+            }
             case Sweep -> {
                 if (!mc.player.onGround() && ++pathTicks < 40) return;
-                if (!startBreaking(treeLogs)) finishTree();
+                // Give the server a moment to put back anything it did not accept as broken.
+                if (!startBreaking(treeLogs) && ++settleTicks >= SETTLE_TICKS) finishTree();
             }
         }
     }
 
+    /** Leaves one log per level as a step, each in the next column round, and clears the space above it. */
+    private void climb() {
+        BlockPos column = trunk.get((columnOf(stair) + 1) % 4);
+        BlockPos next = column.atY(stair.getY() + 1);
+
+        if (standingOn(next)) {
+            stair = next;
+            resetTargets();
+            return;
+        }
+
+        boolean restInReach = treeLogs.stream().filter(p -> p.getY() > stair.getY()).allMatch(this::inReach);
+        if (pathTarget == null && restInReach || !treeLogs.contains(next)) {
+            nextStep(Step.Middle);
+            return;
+        }
+
+        // Head room for jumping from this step to the next one.
+        if (startBreaking(List.of(stair.above(3), next.above(), next.above(2)))) return;
+
+        boolean walking = walkTo(next.above(), () -> Nav.near(next.above(), 0));
+        // Baritone can finish just before the player lands on the step.
+        if (!walking && (mc.player.onGround() || pathTicks >= PATH_TIMEOUT)) nextStep(Step.Middle);
+    }
+
+    private int columnOf(BlockPos log) {
+        for (int i = 0; i < trunk.size(); i++) {
+            if (trunk.get(i).getX() == log.getX() && trunk.get(i).getZ() == log.getZ()) return i;
+        }
+        return 0;
+    }
+
+    /** Remaining logs at or above this height, highest first. */
+    private List<BlockPos> topDown(int minY) {
+        return treeLogs.stream().filter(p -> p.getY() >= minY)
+                .sorted(Comparator.comparingInt((BlockPos p) -> p.getY()).reversed()).toList();
+    }
+
+    /** The corner shared by all four columns. */
+    private Vec3 middle() {
+        BlockPos corner = trunk.getFirst();
+        return new Vec3(corner.getX() + 1, mc.player.getY(), corner.getZ() + 1);
+    }
+
+    /** Close enough that the player rests on whichever column is highest. */
+    private boolean inMiddle() {
+        return mc.player.position().distanceToSqr(middle()) < 0.15 * 0.15;
+    }
+
+    /** Baritone only walks to whole blocks. Sneaking keeps this slow, and stops the player walking off the step. */
+    private void walkToMiddle() {
+        float yaw = (float) Rotations.getYaw(middle());
+        mc.player.setYRot(yaw);
+        Rotations.rotate(yaw, mc.player.getXRot());
+        mc.options.keyShift.setDown(true);
+        mc.options.keyUp.setDown(true);
+        holdingKeys = true;
+    }
+
+    private void releaseKeys() {
+        if (!holdingKeys) return;
+        mc.options.keyShift.setDown(false);
+        mc.options.keyUp.setDown(false);
+        holdingKeys = false;
+    }
+
     private void nextStep(Step next) {
+        releaseKeys();
         Nav.stop();
         resetTargets();
         step = next;
@@ -385,17 +539,32 @@ public class TreeBot extends Module {
 
     private void finishTree() {
         chopped++;
+        tripTrees++;
+        for (BlockPos base : bases) toPlant.add(new Spot(base, treeBase, saplingName));
         if (!treeLogs.isEmpty()) info("Left %d logs that were out of reach.", treeLogs.size());
         skippedTrees.addAll(treeLogs);
+        nextTreeOrCollect();
+    }
+
+    /** Carries on with another tree close by, or ends the trip once there are enough. */
+    private void nextTreeOrCollect() {
         treeLogs.clear();
         Nav.stop();
         resetTargets();
-        collectTicks = 0;
-        state = State.Collect;
+
+        if (toPlant.isEmpty()) {
+            startSearch();
+        } else if (tripTrees < treesPerTrip.get() && !inventoryFull()
+                && findTree(Math.min(NEXT_TREE_RANGE, searchRadius.get()))) {
+            step = Step.Approach;
+        } else {
+            collectTicks = 0;
+            state = State.Collect;
+        }
     }
 
-    private boolean standingOnBase() {
-        return mc.player.onGround() && mc.player.blockPosition().equals(treeBase.above());
+    private boolean standingOn(BlockPos log) {
+        return mc.player.onGround() && mc.player.blockPosition().equals(log.above());
     }
 
     /** Keeps working on the current block, since switching targets resets the breaking progress. */
@@ -408,14 +577,17 @@ public class TreeBot extends Module {
             return false;
         }
         if (++breakTicks > BREAK_TIMEOUT) {
-            skippedTrees.add(breaking);
-            treeLogs.remove(breaking);
+            giveUp(breaking);
             breaking = null;
             return false;
         }
         if (!equipAxe()) return true;
 
         BlockPos target = breaking;
+        if (rotate.get()) {
+            mc.player.setYRot((float) Rotations.getYaw(target));
+            mc.player.setXRot((float) Rotations.getPitch(target));
+        }
         Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target), 50, () -> BlockUtils.breakBlock(target, true));
         return true;
     }
@@ -424,7 +596,21 @@ public class TreeBot extends Module {
     private boolean startBreaking(List<BlockPos> targets) {
         breaking = nextBreakable(targets);
         breakTicks = 0;
-        return breaking != null;
+        if (breaking == null) return false;
+
+        settleTicks = 0;
+        if (breakTries.merge(breaking, 1, Integer::sum) > MAX_BREAK_TRIES) {
+            warning("The server keeps putting back the block at %s, leaving it.", breaking.toShortString());
+            giveUp(breaking);
+            breaking = null;
+        }
+        return true;
+    }
+
+    private void giveUp(BlockPos pos) {
+        givenUp.add(pos);
+        skippedTrees.add(pos);
+        treeLogs.remove(pos);
     }
 
     /** The first log in reach, or the leaves directly in the way of it. */
@@ -438,6 +624,7 @@ public class TreeBot extends Module {
             if (hit.getType() != HitResult.Type.BLOCK) continue;
 
             BlockPos pos = ((BlockHitResult) hit).getBlockPos();
+            if (givenUp.contains(pos)) continue;
             if (pos.equals(log) || treeLogs.contains(pos) && !bases.contains(pos) || isNaturalLeaves(mc.level.getBlockState(pos))) return pos.immutable();
         }
         return null;
@@ -462,18 +649,17 @@ public class TreeBot extends Module {
         warning("%s, skipping this tree.", reason);
         skippedTrees.addAll(treeLogs);
         skippedTrees.add(treeBase);
-        Nav.stop();
-        startSearch();
+        nextTreeOrCollect();
     }
 
     // Collecting drops
 
     private void collectDrops() {
-        // Give the last drops a moment to land, and never spend more than 30 seconds here.
+        // Give the last drops a moment to land, and never spend more than 30 seconds per tree here.
         collectTicks++;
         if (collect.get() && collectTicks < 40) return;
 
-        ItemEntity drop = collect.get() && collectTicks < 600 && !inventoryFull() ? nearestDrop() : null;
+        ItemEntity drop = collect.get() && collectTicks < 600 * tripTrees && !inventoryFull() ? nearestDrop() : null;
         if (drop == null) {
             Nav.stop();
             resetTargets();
@@ -494,10 +680,11 @@ public class TreeBot extends Module {
             if (!(entity instanceof ItemEntity item) || skippedDrops.contains(item.getId())) continue;
 
             String name = itemName(item.getItem());
-            if (!name.endsWith("_log") && !name.equals(saplingName)) continue;
-            if (item.blockPosition().distSqr(treeBase) > 144) continue;
+            if (!name.endsWith("_log") && toPlant.stream().noneMatch(spot -> name.equals(spot.sapling()))) continue;
             // Drops still falling or resting on the leaves are not worth climbing for.
-            if (!item.onGround() || item.blockPosition().getY() > treeBase.getY() + 2) continue;
+            BlockPos pos = item.blockPosition();
+            if (!item.onGround() || toPlant.stream().noneMatch(spot ->
+                    pos.distSqr(spot.tree()) <= 144 && pos.getY() <= spot.tree().getY() + 2)) continue;
             if (best == null || item.distanceToSqr(mc.player) < best.distanceToSqr(mc.player)) best = item;
         }
         return best;
@@ -511,30 +698,52 @@ public class TreeBot extends Module {
             return;
         }
 
-        bases.removeIf(p -> !mc.level.getBlockState(p).canBeReplaced() || !mc.level.getBlockState(p.below()).is(SAPLING_GROUND));
-        FindItemResult sapling = InvUtils.findInHotbar(stack -> itemName(stack).equals(saplingName));
-
-        // These two only grow as a 2x2, so do not waste saplings on part of one.
-        boolean needsFour = saplingName.equals("dark_oak_sapling") || saplingName.equals("pale_oak_sapling");
-        if (bases.isEmpty() || !sapling.found() || !sapling.isHotbar() || (needsFour && sapling.count() < bases.size())) {
+        toPlant.removeIf(spot -> !mc.level.getBlockState(spot.pos()).canBeReplaced()
+                || !mc.level.getBlockState(spot.pos().below()).is(SAPLING_GROUND));
+        if (!toPlant.contains(planting)) planting = nextSpot();
+        if (planting == null) {
             Nav.stop();
             startSearch();
             return;
         }
 
-        BlockPos base = bases.getFirst();
+        Spot spot = planting;
+        FindItemResult sapling = InvUtils.findInHotbar(stack -> itemName(stack).equals(spot.sapling()));
+
+        // These two only grow as a 2x2, so do not waste saplings on part of one.
+        boolean needsFour = spot.sapling().equals("dark_oak_sapling") || spot.sapling().equals("pale_oak_sapling");
+        long treeSpots = toPlant.stream().filter(other -> other.tree().equals(spot.tree())).count();
+        if (!sapling.found() || !sapling.isHotbar() || (needsFour && sapling.count() < treeSpots)) {
+            toPlant.removeIf(other -> other.tree().equals(spot.tree()));
+            Nav.stop();
+            resetTargets();
+            return;
+        }
+
+        BlockPos base = spot.pos();
         if (inReach(base) && BlockUtils.canPlace(base, true)) {
             if (pathTarget != null) Nav.stop();
             BlockUtils.place(base, sapling, true, 50, true);
-            bases.removeFirst();
+            toPlant.remove(spot);
             resetTargets();
             return;
         }
 
         if (!walkTo(base, () -> Nav.beside(base))) {
-            bases.removeFirst();
+            toPlant.remove(spot);
             resetTargets();
         }
+    }
+
+    /** The closest spot, finishing one tree before starting on the next. */
+    private Spot nextSpot() {
+        BlockPos player = mc.player.blockPosition();
+        Spot next = toPlant.stream()
+                .min(Comparator.comparing((Spot spot) -> !spot.tree().equals(plantingTree))
+                        .thenComparingDouble(spot -> spot.pos().distSqr(player)))
+                .orElse(null);
+        if (next != null) plantingTree = next.tree();
+        return next;
     }
 
     // Helpers
@@ -560,6 +769,7 @@ public class TreeBot extends Module {
         pathTarget = null;
         breakTicks = 0;
         pathTicks = 0;
+        settleTicks = 0;
     }
 
     /** Measured to the nearest point of the block, the same way the game does it. */
