@@ -5,7 +5,6 @@ import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalComposite;
-import baritone.api.pathing.goals.GoalGetToBlock;
 import baritone.api.pathing.goals.GoalNear;
 import baritone.api.pathing.goals.GoalXZ;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
@@ -53,14 +52,17 @@ import java.util.Set;
 public class TreeBot extends Module {
     private enum State { Find, Chop, Collect, Replant }
 
+    /** Clear the two logs above the bottom one, stand on it, chop upwards, then take the bottom log last. */
+    private enum Step { Approach, Clear, Mount, Top, Base, Sweep }
+
     private static final TagKey<Block> NATURAL_LOGS = blockTag("overworld_natural_logs");
     private static final TagKey<Block> SAPLING_GROUND = blockTag("supports_vegetation");
 
     private static final int MAX_TREE_LOGS = 300;
     private static final int MAX_TREE_SPREAD = 8;
     private static final int PATH_TIMEOUT = 300;
-    private static final int BREAK_TIMEOUT = 200;
-    private static final int PATH_START_GRACE = 20;
+    private static final int BREAK_TIMEOUT = 160;
+    private static final int PATH_START_GRACE = 3;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
@@ -92,9 +94,16 @@ public class TreeBot extends Module {
     private final Setting<Double> reach = sgGeneral.add(new DoubleSetting.Builder()
             .name("reach")
             .description("How far away blocks can be broken.")
-            .defaultValue(4.2)
+            .defaultValue(4.5)
             .min(1)
             .sliderMax(4.5)
+            .build()
+    );
+
+    private final Setting<Boolean> throughLeaves = sgGeneral.add(new BoolSetting.Builder()
+            .name("through-leaves")
+            .description("Chop logs through leaves. Turn off to clear the leaves in the way first.")
+            .defaultValue(true)
             .build()
     );
 
@@ -142,6 +151,7 @@ public class TreeBot extends Module {
     private final Set<Integer> skippedDrops = new HashSet<>();
 
     private State state = State.Find;
+    private Step step = Step.Approach;
     private BlockPos treeBase;
     private String saplingName;
     private BlockPos breaking;
@@ -160,9 +170,6 @@ public class TreeBot extends Module {
             toggle();
             return;
         }
-        if (!Nav.canBreakAndPlace()) {
-            warning("Baritone's allowBreak or allowPlace is off, so tall trees may be left unfinished.");
-        }
         skippedTrees.clear();
         skippedDrops.clear();
         chopped = 0;
@@ -174,7 +181,10 @@ public class TreeBot extends Module {
     public void onDeactivate() {
         treeLogs.clear();
         bases.clear();
-        if (BaritoneUtils.IS_AVAILABLE && mc.player != null) Nav.stop();
+        if (BaritoneUtils.IS_AVAILABLE) {
+            Nav.allowDigging(true);
+            if (mc.player != null) Nav.stop();
+        }
         if (chopped > 0) info("Chopped %d trees.", chopped);
     }
 
@@ -193,6 +203,7 @@ public class TreeBot extends Module {
     // Finding trees
 
     private void startSearch() {
+        Nav.allowDigging(true);
         state = State.Find;
         treeLogs.clear();
         bases.clear();
@@ -214,6 +225,8 @@ public class TreeBot extends Module {
         if (findTree()) {
             if (exploring) Nav.stop();
             exploring = false;
+            Nav.allowDigging(false);
+            step = Step.Approach;
             state = State.Chop;
             return;
         }
@@ -306,55 +319,103 @@ public class TreeBot extends Module {
 
     private void chop() {
         treeLogs.removeIf(p -> !isLog(mc.level.getBlockState(p)));
+        if (continueBreaking()) return;
 
-        if (treeLogs.isEmpty()) {
-            chopped++;
-            Nav.stop();
-            resetTargets();
-            collectTicks = 0;
-            state = State.Collect;
-            return;
-        }
-
-        // Finish the current block first, since switching targets resets the breaking progress.
-        if (breaking != null && (!inReach(breaking)
-                || !treeLogs.contains(breaking) && !isNaturalLeaves(mc.level.getBlockState(breaking)))) breaking = null;
-        if (breaking == null) {
-            breaking = nextBreakable();
-            breakTicks = 0;
-        }
-
-        if (breaking != null) {
-            if (pathTarget != null) {
-                Nav.stop();
-                pathTarget = null;
+        switch (step) {
+            case Approach -> {
+                if (walkTo(treeBase, () -> Nav.closeTo(treeBase))) return;
+                if (!inReach(treeBase)) skipTree("Could not walk to the trunk");
+                else nextStep(Step.Clear);
             }
-            if (++breakTicks > BREAK_TIMEOUT) {
-                skipTree("A block would not break");
-                return;
+            case Clear -> {
+                if (!startBreaking(List.of(treeBase.above(), treeBase.above(2)))) nextStep(Step.Mount);
             }
-            if (!equipAxe()) return;
-
-            BlockPos target = breaking;
-            Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target), 50, () -> BlockUtils.breakBlock(target, true));
-            return;
+            case Mount -> {
+                boolean more = treeLogs.stream().anyMatch(p -> !bases.contains(p));
+                if (!more || standingOnBase()) nextStep(Step.Top);
+                // If the bot cannot get up there, Top still takes whatever is in reach from here.
+                else if (!walkTo(treeBase.above(), () -> Nav.near(treeBase.above(), 0))) nextStep(Step.Top);
+            }
+            case Top -> {
+                if (!startBreaking(treeLogs.stream().filter(p -> !bases.contains(p)).toList())) nextStep(Step.Base);
+            }
+            case Base -> {
+                // The log under the player's feet goes last.
+                List<BlockPos> bottom = new ArrayList<>(bases);
+                bottom.remove(treeBase);
+                bottom.add(treeBase);
+                bottom.removeIf(p -> !treeLogs.contains(p));
+                if (!startBreaking(bottom)) nextStep(Step.Sweep);
+            }
+            case Sweep -> {
+                if (!mc.player.onGround() && ++pathTicks < 40) return;
+                if (!startBreaking(treeLogs)) finishTree();
+            }
         }
+    }
 
-        BlockPos next = treeLogs.getFirst();
-        if (!walkTo(next, () -> Nav.nextTo(next))) skipTree("Could not reach a log");
+    private void nextStep(Step next) {
+        Nav.stop();
+        resetTargets();
+        step = next;
+    }
+
+    private void finishTree() {
+        chopped++;
+        if (!treeLogs.isEmpty()) info("Left %d logs that were out of reach.", treeLogs.size());
+        skippedTrees.addAll(treeLogs);
+        treeLogs.clear();
+        Nav.stop();
+        resetTargets();
+        collectTicks = 0;
+        state = State.Collect;
+    }
+
+    private boolean standingOnBase() {
+        return mc.player.onGround() && mc.player.blockPosition().equals(treeBase.above());
+    }
+
+    /** Keeps working on the current block, since switching targets resets the breaking progress. */
+    private boolean continueBreaking() {
+        if (breaking == null) return false;
+
+        BlockState current = mc.level.getBlockState(breaking);
+        if (!isLog(current) && !isNaturalLeaves(current) || !inReach(breaking)) {
+            breaking = null;
+            return false;
+        }
+        if (++breakTicks > BREAK_TIMEOUT) {
+            skippedTrees.add(breaking);
+            treeLogs.remove(breaking);
+            breaking = null;
+            return false;
+        }
+        if (!equipAxe()) return true;
+
+        BlockPos target = breaking;
+        Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target), 50, () -> BlockUtils.breakBlock(target, true));
+        return true;
+    }
+
+    /** Starts on the first of these logs that can be broken from here. */
+    private boolean startBreaking(List<BlockPos> targets) {
+        breaking = nextBreakable(targets);
+        breakTicks = 0;
+        return breaking != null;
     }
 
     /** The first log in reach, or the leaves directly in the way of it. */
-    private BlockPos nextBreakable() {
+    private BlockPos nextBreakable(List<BlockPos> targets) {
         Vec3 eyes = mc.player.getEyePosition();
-        for (BlockPos log : treeLogs) {
-            if (!inReach(log)) continue;
+        for (BlockPos log : targets) {
+            if (!treeLogs.contains(log) || !inReach(log)) continue;
+            if (throughLeaves.get()) return log;
 
             HitResult hit = mc.level.clip(new ClipContext(eyes, Vec3.atCenterOf(log), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
             if (hit.getType() != HitResult.Type.BLOCK) continue;
 
             BlockPos pos = ((BlockHitResult) hit).getBlockPos();
-            if (treeLogs.contains(pos) || isNaturalLeaves(mc.level.getBlockState(pos))) return pos.immutable();
+            if (pos.equals(log) || treeLogs.contains(pos) && !bases.contains(pos) || isNaturalLeaves(mc.level.getBlockState(pos))) return pos.immutable();
         }
         return null;
     }
@@ -387,7 +448,7 @@ public class TreeBot extends Module {
     private void collectDrops() {
         // Give the last drops a moment to land, and never spend more than 30 seconds here.
         collectTicks++;
-        if (collect.get() && collectTicks < 15) return;
+        if (collect.get() && collectTicks < 40) return;
 
         ItemEntity drop = collect.get() && collectTicks < 600 && !inventoryFull() ? nearestDrop() : null;
         if (drop == null) {
@@ -412,6 +473,8 @@ public class TreeBot extends Module {
             String name = itemName(item.getItem());
             if (!name.endsWith("_log") && !name.equals(saplingName)) continue;
             if (item.blockPosition().distSqr(treeBase) > 144) continue;
+            // Drops still falling or resting on the leaves are not worth climbing for.
+            if (!item.onGround() || item.blockPosition().getY() > treeBase.getY() + 2) continue;
             if (best == null || item.distanceToSqr(mc.player) < best.distanceToSqr(mc.player)) best = item;
         }
         return best;
@@ -472,8 +535,13 @@ public class TreeBot extends Module {
         pathTicks = 0;
     }
 
+    /** Measured to the nearest point of the block, the same way the game does it. */
     private boolean inReach(BlockPos pos) {
-        return mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) <= reach.get();
+        Vec3 eyes = mc.player.getEyePosition();
+        double x = Math.clamp(eyes.x, pos.getX(), pos.getX() + 1.0) - eyes.x;
+        double y = Math.clamp(eyes.y, pos.getY(), pos.getY() + 1.0) - eyes.y;
+        double z = Math.clamp(eyes.z, pos.getZ(), pos.getZ() + 1.0) - eyes.z;
+        return x * x + y * y + z * z <= reach.get() * reach.get();
     }
 
     private boolean isLog(BlockState state) {
@@ -508,6 +576,9 @@ public class TreeBot extends Module {
 
     /** Keeps Baritone classes out of the module itself, so it still loads when Baritone is missing. */
     private static class Nav {
+        private static boolean restricted, oldBreak, oldPlace;
+        private static List<Block> oldBreakAnyway;
+
         private static IBaritone baritone() {
             return BaritoneAPI.getProvider().getPrimaryBaritone();
         }
@@ -516,8 +587,32 @@ public class TreeBot extends Module {
             baritone().getCustomGoalProcess().setGoalAndPath(goal);
         }
 
-        static void nextTo(BlockPos pos) {
-            go(new GoalGetToBlock(pos));
+        /** Close enough to the bottom log to also reach the two above it. */
+        static void closeTo(BlockPos pos) {
+            go(new GoalNear(pos, 2));
+        }
+
+        /** Stops Baritone digging and building around the tree, apart from leaves in its way. Restores the settings afterwards. */
+        static void allowDigging(boolean allow) {
+            var settings = BaritoneAPI.getSettings();
+            if (!allow && !restricted) {
+                oldBreak = settings.allowBreak.value;
+                oldPlace = settings.allowPlace.value;
+                settings.allowBreak.value = false;
+                settings.allowPlace.value = false;
+                oldBreakAnyway = settings.allowBreakAnyway.value;
+                List<Block> leaves = new ArrayList<>();
+                for (Block block : BuiltInRegistries.BLOCK) {
+                    if (block instanceof LeavesBlock) leaves.add(block);
+                }
+                settings.allowBreakAnyway.value = leaves;
+                restricted = true;
+            } else if (allow && restricted) {
+                settings.allowBreak.value = oldBreak;
+                settings.allowPlace.value = oldPlace;
+                settings.allowBreakAnyway.value = oldBreakAnyway;
+                restricted = false;
+            }
         }
 
         static void near(BlockPos pos, int range) {
@@ -536,10 +631,6 @@ public class TreeBot extends Module {
 
         static boolean isActive() {
             return baritone().getCustomGoalProcess().isActive();
-        }
-
-        static boolean canBreakAndPlace() {
-            return BaritoneAPI.getSettings().allowBreak.value && BaritoneAPI.getSettings().allowPlace.value;
         }
 
         static void stop() {
