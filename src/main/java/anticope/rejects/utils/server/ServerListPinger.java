@@ -135,7 +135,7 @@ public class ServerListPinger {
         };
 
         try {
-            clientConnection.initiateServerboundStatusConnection(serverAddress.getHost(), serverAddress.getPort(), clientQueryPacketListener);
+            clientConnection.initiateServerboundStatusConnection(serverAddress.createConnectionDetails(address.get()), clientQueryPacketListener);
             clientConnection.send(ServerboundStatusRequestPacket.INSTANCE);
         } catch (Throwable var8) {
             LOGGER.error("Failed to ping server {}", serverAddress, var8);

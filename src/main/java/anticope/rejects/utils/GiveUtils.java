@@ -191,7 +191,7 @@ public class GiveUtils {
             IntList colors = new IntArrayList(new int[]{1973019,11743532,3887386,5320730,2437522,8073150,2651799,11250603,4408131,14188952,4312372,14602026,6719955,12801229,15435844,15790320});
             ArrayList<FireworkExplosion> explosions = new ArrayList<>();
             for(int i = 0; i < 200; i++) {
-                explosions.add(new FireworkExplosion(FireworkExplosion.Shape.byId(random.nextInt(5)), colors, colors, true, true));
+                explosions.add(new FireworkExplosion(FireworkExplosion.Shape.values()[random.nextInt(5)], colors, colors, true, true));
             }
 
             var changes = DataComponentPatch.builder()

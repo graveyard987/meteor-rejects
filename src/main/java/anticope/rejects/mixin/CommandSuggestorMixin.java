@@ -13,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(CommandSuggestions.class)
 public class CommandSuggestorMixin {
     @Inject(method = "extractRenderState", at = @At(value = "HEAD"), cancellable = true)
-    public void onRenderCommandSuggestion(GuiGraphicsExtractor context, int mouseX, int mouseY, CallbackInfo info) {
+    public void onRenderCommandSuggestion(GuiGraphicsExtractor context, CallbackInfo info) {
         if (((INoRender) Modules.get().get(NoRender.class)).noCommandSuggestions()) info.cancel();
     }
 }

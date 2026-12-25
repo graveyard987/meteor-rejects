@@ -10,8 +10,8 @@ import java.util.Collection;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.SharedSuggestionProvider;
-import net.minecraft.commands.arguments.coordinates.Vec3Argument;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.commands.arguments.coordinates.WorldCoordinates;
 import net.minecraft.commands.arguments.coordinates.WorldCoordinate;
 import net.minecraft.world.phys.Vec3;
 
@@ -23,13 +23,13 @@ public class ClientPosArgumentType implements ArgumentType<Vec3> {
     }
 
     public <S> CompletableFuture<Suggestions> listSuggestions(CommandContext<S> context, SuggestionsBuilder builder) {
-        if (!(context.getSource() instanceof SharedSuggestionProvider)) {
+        if (!(context.getSource() instanceof SuggestionContext)) {
             return Suggestions.empty();
         } else {
             String string = builder.getRemaining();
-            Collection<SharedSuggestionProvider.TextCoordinates> collection2 = ((SharedSuggestionProvider)context.getSource()).getRelevantCoordinates();
+            Collection<SuggestionContext.TextCoordinates> collection2 = ((SuggestionContext)context.getSource()).relevantCoordinates();
 
-            return SharedSuggestionProvider.suggestCoordinates(string, collection2, builder, Commands.createValidator(this::parse));
+            return SuggestionContext.suggestCoordinates(string, collection2, builder, Commands.createValidator(this::parse));
         }
     }
 
@@ -52,11 +52,11 @@ public class ClientPosArgumentType implements ArgumentType<Vec3> {
                 coordinateArgument3 = WorldCoordinate.parseInt(reader);
             } else {
                 reader.setCursor(i);
-                throw Vec3Argument.ERROR_NOT_COMPLETE.createWithContext(reader);
+                throw WorldCoordinates.ERROR_NOT_COMPLETE_3D.createWithContext(reader);
             }
         } else {
             reader.setCursor(i);
-            throw Vec3Argument.ERROR_NOT_COMPLETE.createWithContext(reader);
+            throw WorldCoordinates.ERROR_NOT_COMPLETE_3D.createWithContext(reader);
         }
 
         x = coordinateArgument.get(mc.player.getX());

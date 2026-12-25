@@ -251,7 +251,9 @@ public class InteractionScreen extends Screen {
         return false;
     }
 
-    public void extractRenderState(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
+    public void extractRenderState(GuiGraphicsExtractor context) {
+        int mouseX = context.mouseX();
+        int mouseY = context.mouseY();
         // Draw crosshair icon (simplified - using drawTexture instead)
         // context.drawGuiTexture(GUI_ICONS_TEXTURE, crosshairX - 8, crosshairY - 8, 0, 0, 15, 15);
 
@@ -266,8 +268,8 @@ public class InteractionScreen extends Screen {
         this.crosshairY = (int) mouse.y + height / 2;
 
         minecraft.player.setYRot(yaw + mouse.x / 3);
-        minecraft.player.setXRot(Mth.clamp(pitch + mouse.y / 3, -90f, 90f));
-        super.extractRenderState(context, mouseX, mouseY, delta);
+        minecraft.player.setXRot(Math.clamp(pitch + mouse.y / 3, -90f, 90f));
+        super.extractRenderState(context);
     }
 
     private Vector2f getMouseVecs(int mouseX, int mouseY) {

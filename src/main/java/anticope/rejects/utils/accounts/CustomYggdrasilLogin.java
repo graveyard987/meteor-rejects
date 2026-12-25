@@ -18,6 +18,7 @@ import com.mojang.authlib.services.ServicesKeyType;
 import com.mojang.authlib.services.response.MinecraftTexturesPayload;
 import com.mojang.util.UUIDTypeAdapter;
 import meteordevelopment.meteorclient.utils.network.Http;
+import net.minecraft.SharedConstants;
 import net.minecraft.client.User;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -40,7 +41,7 @@ public class CustomYggdrasilLogin {
     }
 
     public static MinecraftServicesDiscoveryService discoveryService(Proxy proxy, String server) {
-        return MinecraftServicesDiscoveryService.create(proxy, true, environment(server));
+        return MinecraftServicesDiscoveryService.create(proxy, true, environment(server), SharedConstants.getCurrentVersion().id());
     }
 
     public static User login(String name, String password, String server) throws AuthenticationException {

@@ -154,7 +154,7 @@ public class Confuse extends Module {
 
             case Switch:
                 Vec3 diff = entityPos.subtract(playerPos);
-                Vec3 diff1 = new Vec3(Mth.clamp(diff.x, -halfRange, halfRange), Mth.clamp(diff.y, -halfRange, halfRange), Mth.clamp(diff.z, -halfRange, halfRange));
+                Vec3 diff1 = new Vec3(Math.clamp(diff.x, -halfRange, halfRange), Math.clamp(diff.y, -halfRange, halfRange), Math.clamp(diff.z, -halfRange, halfRange));
                 Vec3 goal2 = entityPos.add(diff1);
                 hit = mc.level.clip(new ClipContext(mc.player.position(), goal2, ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, mc.player));
                 if (!moveThroughBlocks.get() && hit.isInside()) {

@@ -67,8 +67,9 @@ public class WMeteorTopBar extends WTopBar implements MeteorWidget {
             Screen screen = mc.gui.screen();
 
             if (!(screen instanceof TabScreen) || ((TabScreen) screen).tab != tab) {
-                double mouseX = mc.mouseHandler.xpos();
-                double mouseY = mc.mouseHandler.ypos();
+                var window = mc.getWindow();
+                double mouseX = mc.mouseHandler.getScaledXPos(window) * window.getScreenWidth() / window.getGuiScaledWidth();
+                double mouseY = mc.mouseHandler.getScaledYPos(window) * window.getScreenHeight() / window.getGuiScaledHeight();
 
                 tab.openScreen(theme);
                 SDLMouse.SDL_WarpMouseInWindow(mc.getWindow().handle(), (float) mouseX, (float) mouseY);

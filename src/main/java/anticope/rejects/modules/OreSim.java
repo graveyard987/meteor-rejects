@@ -20,7 +20,6 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.QuartPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -297,13 +296,13 @@ public class OreSim extends Module {
                 int y = ore.heightProvider.sample(random, ore.heightContext);
                 BlockPos origin = new BlockPos(x, y, z);
 
-                ResourceKey<Biome> biome = chunk.getNoiseBiome(
-                        QuartPos.fromBlock(x),
-                        QuartPos.fromBlock(y),
-                        QuartPos.fromBlock(z)
-                ).unwrapKey().orElse(null);
+                ResourceKey<Biome> biome = chunk.getBiome(x, y, z).unwrapKey().orElse(null);
 
                 if (biome == null || !getDefaultOres(biome).contains(ore)) {
+                    continue;
+                }
+
+                if (ore.hostSize > 0 && generateNormal(world, random, origin, ore.hostSize, 0F).isEmpty()) {
                     continue;
                 }
 
@@ -345,12 +344,11 @@ public class OreSim extends Module {
         int o = blockPos.getY() - 2 - i;
         int p = blockPos.getZ() - Mth.ceil(g) - i;
         int q = 2 * (Mth.ceil(g) + i);
-        int r = 2 * (2 + i);
 
-        for (int s = n; s <= n + q; ++s) {
-            for (int t = p; t <= p + q; ++t) {
+        for (int s = n; s < n + q; ++s) {
+            for (int t = p; t < p + q; ++t) {
                 if (o <= world.getHeight(Heightmap.Types.MOTION_BLOCKING, s, t)) {
-                    return this.generateVeinPart(world, random, veinSize, d, e, h, j, l, m, n, o, p, q, r, discardOnAir);
+                    return this.generateVeinPart(world, random, veinSize, d, e, h, j, l, m, n, p, q, discardOnAir);
                 }
             }
         }
@@ -358,92 +356,103 @@ public class OreSim extends Module {
         return new ArrayList<>();
     }
 
-    private ArrayList<Vec3> generateVeinPart(ClientLevel world, WorldgenRandom random, int veinSize, double startX, double endX, double startZ, double endZ, double startY, double endY, int x, int y, int z, int size, int i, float discardOnAir) {
+    /**
+     * Mirrors OreFeature#doPlace. The order in which blocks are visited matters, because the air
+     * exposure check advances the random.
+     */
+    private ArrayList<Vec3> generateVeinPart(ClientLevel world, WorldgenRandom random, int veinSize, double startX, double endX, double startZ, double endZ, double startY, double endY, int xStart, int zStart, int size, float discardOnAir) {
+        double[] data = new double[veinSize * 4];
+        double maxRadius = 0;
 
-        BitSet bitSet = new BitSet(size * i * size);
-        BlockPos.MutableBlockPos mutable = new BlockPos.MutableBlockPos();
-        double[] ds = new double[veinSize * 4];
-
-        ArrayList<Vec3> poses = new ArrayList<>();
-
-        int minY = world.getMinY();
-        int maxY = minY + world.getHeight();
-
-        int n;
-        double p;
-        double q;
-        double r;
-        double s;
-        for (n = 0; n < veinSize; ++n) {
-            float f = (float) n / (float) veinSize;
-            p = Mth.lerp(f, startX, endX);
-            q = Mth.lerp(f, startY, endY);
-            r = Mth.lerp(f, startZ, endZ);
-            s = random.nextDouble() * (double) veinSize / 16.0D;
-            double m = ((double) (Mth.sin(3.1415927F * f) + 1.0F) * s + 1.0D) / 2.0D;
-            ds[n * 4] = p;
-            ds[n * 4 + 1] = q;
-            ds[n * 4 + 2] = r;
-            ds[n * 4 + 3] = m;
+        for (int i = 0; i < veinSize; i++) {
+            float step = (float) i / veinSize;
+            double s = random.nextDouble() * veinSize / 16.0;
+            double radius = ((Mth.sin((float) Math.PI * step) + 1.0F) * s + 1.0) / 2.0;
+            data[i * 4] = Mth.lerp(step, startX, endX);
+            data[i * 4 + 1] = Mth.lerp(step, startY, endY);
+            data[i * 4 + 2] = Mth.lerp(step, startZ, endZ);
+            data[i * 4 + 3] = radius;
+            maxRadius = Math.max(maxRadius, radius);
         }
 
-        for (n = 0; n < veinSize - 1; ++n) {
-            if (!(ds[n * 4 + 3] <= 0.0D)) {
-                for (int o = n + 1; o < veinSize; ++o) {
-                    if (!(ds[o * 4 + 3] <= 0.0D)) {
-                        p = ds[n * 4] - ds[o * 4];
-                        q = ds[n * 4 + 1] - ds[o * 4 + 1];
-                        r = ds[n * 4 + 2] - ds[o * 4 + 2];
-                        s = ds[n * 4 + 3] - ds[o * 4 + 3];
-                        if (s * s > p * p + q * q + r * r) {
-                            if (s > 0.0D) {
-                                ds[o * 4 + 3] = -1.0D;
-                            } else {
-                                ds[n * 4 + 3] = -1.0D;
-                            }
-                        }
+        double stepDist = Mth.length(endX - startX, endY - startY, endZ - startZ) / veinSize;
+
+        for (int i = 0; i < veinSize - 1; i++) {
+            double radius = data[i * 4 + 3];
+            if (radius <= 0) continue;
+
+            for (int j = i + 1; j < veinSize; j++) {
+                double otherRadius = data[j * 4 + 3];
+                if (otherRadius <= 0) continue;
+
+                double dist = (j - i) * stepDist;
+                double dr = radius - otherRadius;
+                if (dr * dr > dist * dist) {
+                    if (dr <= 0) {
+                        data[i * 4 + 3] = -1;
+                        break;
                     }
+                    data[j * 4 + 3] = -1;
+                }
+                if (dist > maxRadius) break;
+            }
+        }
+
+        int minY = world.getMinY();
+        int maxY = world.getMaxY();
+        int xEnd = xStart + size - 1;
+        int zEnd = zStart + size - 1;
+        int[] columnMinY = new int[size * size];
+        int[] columnMaxY = new int[size * size];
+        Arrays.fill(columnMinY, Integer.MAX_VALUE);
+        Arrays.fill(columnMaxY, Integer.MIN_VALUE);
+
+        for (int i = 0; i < veinSize; i++) {
+            double radius = data[i * 4 + 3];
+            if (radius < 0) continue;
+
+            double cx = data[i * 4];
+            double cy = data[i * 4 + 1];
+            double cz = data[i * 4 + 2];
+            int xMin = Math.max(Mth.floor(cx - radius), xStart);
+            int zMin = Math.max(Mth.floor(cz - radius), zStart);
+            int xMax = Math.clamp(Mth.floor(cx + radius), xMin, xEnd);
+            int zMax = Math.clamp(Mth.floor(cz + radius), zMin, zEnd);
+
+            for (int x = xMin; x <= xMax; x++) {
+                double dx = x + 0.5 - cx;
+                double remainingX = Mth.square(radius) - dx * dx;
+                if (remainingX <= 0) continue;
+
+                for (int z = zMin; z <= zMax; z++) {
+                    double dz = z + 0.5 - cz;
+                    double remaining = remainingX - dz * dz;
+                    if (remaining <= 0) continue;
+
+                    double halfSpan = Math.sqrt(remaining);
+                    int yLow = Math.max(Mth.floor(cy - 0.5 - halfSpan) + 1, minY);
+                    int yHigh = Math.min(Mth.ceil(cy - 0.5 + halfSpan) - 1, maxY);
+                    if (yLow > yHigh) continue;
+
+                    int column = (x - xStart) * size + z - zStart;
+                    columnMinY[column] = Math.min(columnMinY[column], yLow);
+                    columnMaxY[column] = Math.max(columnMaxY[column], yHigh);
                 }
             }
         }
 
-        for (n = 0; n < veinSize; ++n) {
-            double u = ds[n * 4 + 3];
-            if (!(u < 0.0D)) {
-                double v = ds[n * 4];
-                double w = ds[n * 4 + 1];
-                double aa = ds[n * 4 + 2];
-                int ab = Math.max(Mth.floor(v - u), x);
-                int ac = Math.max(Mth.floor(w - u), y);
-                int ad = Math.max(Mth.floor(aa - u), z);
-                int ae = Math.max(Mth.floor(v + u), ab);
-                int af = Math.max(Mth.floor(w + u), ac);
-                int ag = Math.max(Mth.floor(aa + u), ad);
+        ArrayList<Vec3> poses = new ArrayList<>();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
-                for (int ah = ab; ah <= ae; ++ah) {
-                    double ai = ((double) ah + 0.5D - v) / u;
-                    if (ai * ai < 1.0D) {
-                        for (int aj = ac; aj <= af; ++aj) {
-                            double ak = ((double) aj + 0.5D - w) / u;
-                            if (ai * ai + ak * ak < 1.0D) {
-                                for (int al = ad; al <= ag; ++al) {
-                                    double am = ((double) al + 0.5D - aa) / u;
-                                    if (ai * ai + ak * ak + am * am < 1.0D) {
-                                        int an = ah - x + (aj - y) * size + (al - z) * size * i;
-                                        if (!bitSet.get(an)) {
-                                            bitSet.set(an);
-                                            mutable.set(ah, aj, al);
-                                            if (aj >= minY && aj < maxY && canHoldOre(world.getBlockState(mutable))) {
-                                                if (shouldPlace(world, mutable, discardOnAir, random)) {
-                                                    poses.add(new Vec3(ah, aj, al));
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+        for (int column = 0; column < columnMinY.length; column++) {
+            int x = xStart + column / size;
+            int z = zStart + column % size;
+
+            // empty columns have min > max
+            for (int y = columnMinY[column]; y <= columnMaxY[column]; y++) {
+                pos.set(x, y, z);
+                if (canHoldOre(world.getBlockState(pos)) && shouldPlace(world, pos, discardOnAir, random)) {
+                    poses.add(new Vec3(x, y, z));
                 }
             }
         }

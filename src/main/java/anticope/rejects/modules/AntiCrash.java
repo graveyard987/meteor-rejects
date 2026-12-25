@@ -31,15 +31,7 @@ public class AntiCrash extends Module {
     private void onPacketReceive(PacketEvent.Receive event) {
         if (event.packet instanceof ClientboundExplodePacket packet) {
             Vec3 explodePos = packet.center();
-            Vec3 playerKnockback = new Vec3(0, 0, 0);
-            if(packet.playerKnockback().isPresent()) {
-                playerKnockback = packet.playerKnockback().get();
-            }
-            if (/* outside of world */ explodePos.x() > 30_000_000 || explodePos.y() > 30_000_000 || explodePos.z() > 30_000_000 || explodePos.x() < -30_000_000 || explodePos.y() < -30_000_000 || explodePos.z() < -30_000_000 ||
-                    // too much knockback
-                    playerKnockback.x > 30_000_000 || playerKnockback.y > 30_000_000 || playerKnockback.z > 30_000_000
-                    // knockback can be negative?
-                    || playerKnockback.x < -30_000_000 || playerKnockback.y < -30_000_000 || playerKnockback.z < -30_000_000
+            if (/* outside of world */ explodePos.x() > 30_000_000 || explodePos.y() > 30_000_000 || explodePos.z() > 30_000_000 || explodePos.x() < -30_000_000 || explodePos.y() < -30_000_000 || explodePos.z() < -30_000_000
             ) cancel(event);
         } else if (event.packet instanceof ClientboundLevelParticlesPacket packet) {
             // too many particles

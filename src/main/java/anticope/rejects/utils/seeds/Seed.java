@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 
 public class Seed {
     public static final List<String> MODERN_VERSIONS = List.of(
-        "26.3", "26.2", "26.1.2", "26.1",
+        "26.4.1", "26.4", "26.3", "26.2", "26.1.2", "26.1",
         "1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.6", "1.21.5", "1.21.4", "1.21.3", "1.21.1"
     );
 
@@ -27,7 +27,7 @@ public class Seed {
     public final String versionName;
 
     public Seed(Long seed, MCVersion version) {
-        this(seed, version, version != null ? version.name : "26.3");
+        this(seed, version, version != null ? version.name : "26.4.1");
     }
 
     public Seed(Long seed, MCVersion version, String versionName) {
@@ -79,7 +79,7 @@ public class Seed {
         long seedVal = tag.getLong("seed").orElse(0L);
         String verStr = tag.getString("version").orElse("");
         MCVersion resolved = resolveMCVersion(verStr);
-        String displayVer = (verStr != null && !verStr.isBlank()) ? verStr : "26.3";
+        String displayVer = (verStr != null && !verStr.isBlank()) ? verStr : "26.4.1";
         return new Seed(seedVal, resolved != null ? resolved : MCVersion.latest(), displayVer);
     }
 

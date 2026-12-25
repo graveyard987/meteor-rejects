@@ -1,11 +1,11 @@
 plugins {
 	id 'java'
-	id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT'
+	id 'net.fabricmc.fabric-loom' version '1.20-SNAPSHOT'
 }
 
 java {
 	toolchain {
-		// Minecraft 26.3 targets Java 25 (version manifest "javaVersion": 25), matching
+		// Minecraft 26.4 targets Java 25 (version manifest "javaVersion": 25), matching
 		// Meteor Client PR #6679 which pins jdk = 25.
 		languageVersion = JavaLanguageVersion.of(25)
 	}
@@ -103,8 +103,8 @@ tasks.withType(JavaCompile).configureEach {
 	// The Minecraft launcher currently installs Java 8 for users, so your mod probably wants to target Java 8 too
 	// JDK 9 introduced a new way of specifying this that will make sure no newer classes or methods are used.
 	// We'll use that if it's available, but otherwise we'll use the older option.
-	// Minecraft 26.3 is launched with a Java 25 runtime (see the "javaVersion" entry of the
-	// 26.3 version manifest, and Meteor Client PR #6679 which pins jdk = 25), so the released
+	// Minecraft 26.4 is launched with a Java 25 runtime (see the "javaVersion" entry of the
+	// 26.4 version manifest, and Meteor Client PR #6679 which pins jdk = 25), so the released
 	// bytecode still targets 25 while the JDK doing the compiling is Java 26.
 	def targetVersion = 25
 	if (JavaVersion.current().isJava9Compatible()) {

@@ -42,7 +42,7 @@ public class Seeds extends System<Seeds> {
             if (version == null) {
                 version = MCVersion.latest();
             }
-            String displayVer = extracted != null ? extracted : (serverVer != null && !serverVer.isBlank() ? serverVer : "26.3");
+            String displayVer = extracted != null ? extracted : (serverVer != null && !serverVer.isBlank() ? serverVer : "26.4.1");
             return new Seed(mc.getSingleplayerServer().overworld().getSeed(), version, displayVer);
         }
 
@@ -50,7 +50,7 @@ public class Seeds extends System<Seeds> {
     }
 
     public void setSeed(String seed, MCVersion version) {
-        setSeed(seed, version, version != null ? version.name : "26.3");
+        setSeed(seed, version, version != null ? version.name : "26.4.1");
     }
 
     public void setSeed(String seed, MCVersion version, String versionName) {
@@ -68,7 +68,7 @@ public class Seeds extends System<Seeds> {
         MCVersion resolved = Seed.resolveMCVersion(extracted != null ? extracted : versionStr);
         if (resolved == null) {
             sendInvalidVersionWarning(seed, versionStr);
-            setSeed(seed, MCVersion.latest(), "26.3");
+            setSeed(seed, MCVersion.latest(), "26.4.1");
             return;
         }
         String displayVer = extracted != null ? extracted : versionStr.trim();
@@ -85,7 +85,7 @@ public class Seeds extends System<Seeds> {
         if (ver == null) {
             String targetVer = rawVer != null && !rawVer.isBlank() ? rawVer : "unknown";
             sendInvalidVersionWarning(seed, targetVer);
-            setSeed(seed, MCVersion.latest(), "26.3");
+            setSeed(seed, MCVersion.latest(), "26.4.1");
             return;
         }
         setSeed(seed, ver, extracted != null ? extracted : ver.name);
@@ -118,7 +118,7 @@ public class Seeds extends System<Seeds> {
     }
 
     private static void sendInvalidVersionWarning(String seed, String targetVer) {
-        MutableComponent msg = Component.literal(String.format("Couldn't resolve minecraft version \"%s\". Using 26.3 instead. If you wish to change the version run: ", targetVer));
+        MutableComponent msg = Component.literal(String.format("Couldn't resolve minecraft version \"%s\". Using 26.4.1 instead. If you wish to change the version run: ", targetVer));
         String cmd = String.format("%sseed %s ", Config.get().prefix, seed);
         MutableComponent cmdText = Component.literal(cmd+"<version>");
         cmdText.setStyle(cmdText.getStyle()

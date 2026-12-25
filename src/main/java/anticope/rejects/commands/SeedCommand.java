@@ -9,8 +9,7 @@ import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import com.seedfinding.mccore.version.MCVersion;
 import meteordevelopment.meteorclient.commands.Command;
 import meteordevelopment.meteorclient.utils.Utils;
-import net.minecraft.client.multiplayer.ClientSuggestionProvider;
-import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.suggestions.SuggestionContext;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
@@ -27,7 +26,7 @@ public class SeedCommand extends Command {
     }
 
     @Override
-    public void build(LiteralArgumentBuilder<ClientSuggestionProvider> builder) {
+    public void build(LiteralArgumentBuilder<SuggestionContext> builder) {
         builder.executes(ctx -> {
             Seed seed = Seeds.get().getSeed();
             if (seed == null) throw NO_SEED.create();
@@ -62,7 +61,7 @@ public class SeedCommand extends Command {
 
         builder.then(argument("seed", StringArgumentType.string()).then(
             argument("version", StringArgumentType.word())
-                .suggests((ctx, suggestionsBuilder) -> SharedSuggestionProvider.suggest(
+                .suggests((ctx, suggestionsBuilder) -> SuggestionContext.suggest(
                     Stream.concat(
                         Seed.MODERN_VERSIONS.stream(),
                         Arrays.stream(MCVersion.values()).map(MCVersion::toString)
